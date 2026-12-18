@@ -110,7 +110,7 @@ Two commandline arguments are supported:
 
 # SSH Tunneling
 
-If a database is not directly accessible (for example it sits behind a firewall or in a private network), configure an `ssh_tunnel` on that connection. Condenser opens the tunnel and sends Python connections, `pg_dump`, `psql`, `mysqldump`, and `mysql` through it.
+If a database is not directly accessible (for example it sits behind a firewall or in a private network), configure an `ssh_tunnel` on that connection. Condenser opens the tunnel and sends Python connections, `pg_dump`, `psql`, `mysqldump`, and `mysql` through it. The SSH gateway must already be present in `~/.ssh/known_hosts`; connect once with `ssh` if it is not.
 
 Example configuration with SSH tunnel:
 ```json

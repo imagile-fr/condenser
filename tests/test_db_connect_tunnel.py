@@ -1,6 +1,6 @@
 import sys
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 from db_connect import DbConnect
 
@@ -40,6 +40,13 @@ class SshTunnelConfigTests(unittest.TestCase):
         with self.assertRaises(Exception) as ctx:
             DbConnect('postgres', info)
         self.assertIn('ssh_username', str(ctx.exception))
+
+    def test_empty_ssh_tunnel_block_raises(self):
+        info = dict(BASE)
+        info['ssh_tunnel'] = {}
+        with self.assertRaises(Exception) as ctx:
+            DbConnect('postgres', info)
+        self.assertIn('ssh_host', str(ctx.exception))
 
 
 class SshTunnelStartTests(unittest.TestCase):
@@ -122,3 +129,62 @@ class SshTunnelStartTests(unittest.TestCase):
         source_tunnel.close.assert_called_once()
         dest_tunnel.close.assert_not_called()
         self.assertEqual(dest.connection_port(), 2222)
+
+
+class RealSshTunnelConstructorTests(unittest.TestCase):
+    def _info(self, **tunnel):
+        info = dict(BASE)
+        defaults = {
+            'ssh_host': 'gateway.example.com',
+            'ssh_username': 'ssh_user',
+            'ssh_password': 'ssh-secret',
+        }
+        defaults.update(tunnel)
+        info['ssh_tunnel'] = defaults
+        return info
+
+    def _known_hosts_with_gateway(self):
+        import tempfile
+        from paramiko import RSAKey
+        key = RSAKey.generate(2048)
+        handle = tempfile.NamedTemporaryFile('w', delete=False)
+        handle.write('gateway.example.com {0} {1}\n'.format(key.get_name(), key.get_base64()))
+        handle.close()
+        return handle.name, key
+
+    def test_password_auth_is_accepted_by_sshtunnel(self):
+        path, _key = self._known_hosts_with_gateway()
+
+        with patch('db_connect._known_hosts_path', return_value=path), \
+             patch('sshtunnel.SSHTunnelForwarder.start'), \
+             patch('sshtunnel.SSHTunnelForwarder.local_bind_port', new_callable=PropertyMock, return_value=54321):
+            connect = DbConnect('postgres', self._info())
+            self.assertEqual(connect.connection_host(), '127.0.0.1')
+            self.assertEqual(connect.connection_port(), 54321)
+            self.assertIsNotNone(connect.ssh_tunnel.ssh_host_key)
+
+    @patch('paramiko.agent.Agent.get_keys', return_value=[])
+    def test_empty_ssh_agent_fallback_is_accepted_by_sshtunnel(self, _keys):
+        path, _key = self._known_hosts_with_gateway()
+
+        info = dict(BASE)
+        info['ssh_tunnel'] = {
+            'ssh_host': 'gateway.example.com',
+            'ssh_username': 'ssh_user',
+            'use_ssh_agent': True,
+        }
+        with patch('db_connect._known_hosts_path', return_value=path), \
+             patch('sshtunnel.SSHTunnelForwarder.start'), \
+             patch('sshtunnel.SSHTunnelForwarder.local_bind_port', new_callable=PropertyMock, return_value=54321):
+            connect = DbConnect('postgres', info)
+            self.assertEqual(connect.connection_host(), '127.0.0.1')
+
+    def test_unknown_gateway_host_key_raises(self):
+        import tempfile
+        empty = tempfile.NamedTemporaryFile('w', delete=False)
+        empty.close()
+        with patch('db_connect._known_hosts_path', return_value=empty.name):
+            connect = DbConnect('postgres', self._info())
+            with self.assertRaises(Exception) as ctx:
+                connect.connection_host()
+            self.assertIn('known_hosts', str(ctx.exception))

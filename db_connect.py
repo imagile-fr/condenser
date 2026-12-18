@@ -15,6 +15,22 @@ class DbConnect:
         for r in requiredKeys:
             if r not in connection_info.keys():
                 raise Exception('Missing required key in database connection info: ' + r)
+
+        self.ssh_tunnel = None
+        self.ssh_config = connection_info.get('ssh_tunnel', None)
+        if self.ssh_config is not None:
+            if not isinstance(self.ssh_config, dict):
+                raise Exception('ssh_tunnel must be a JSON object')
+            if 'ssh_host' not in self.ssh_config:
+                raise Exception('Missing required key in ssh_tunnel config: ssh_host')
+            if 'ssh_username' not in self.ssh_config:
+                raise Exception('Missing required key in ssh_tunnel config: ssh_username')
+            if ('ssh_password' not in self.ssh_config and
+                'ssh_private_key' not in self.ssh_config and
+                not self.ssh_config.get('use_ssh_agent', False)):
+                self.ssh_config['ssh_password'] = getpass.getpass('Enter SSH password for {0}@{1}: '.format(
+                    self.ssh_config['ssh_username'], self.ssh_config['ssh_host']))
+
         if 'password' not in connection_info.keys():
             connection_info['password'] = getpass.getpass('Enter password for {0} on host {1}: '.format(connection_info['user_name'], connection_info['host']))
 
@@ -25,21 +41,8 @@ class DbConnect:
         self.db_name = connection_info['db_name']
         self.ssl_mode = connection_info['ssl_mode'] if 'ssl_mode' in connection_info else None
         self.__db_type = db_type.lower()
-
-        self.ssh_tunnel = None
-        self.ssh_config = connection_info.get('ssh_tunnel', None)
         self._connect_host = self.host
         self._connect_port = self.port
-        if self.ssh_config:
-            if 'ssh_host' not in self.ssh_config:
-                raise Exception('Missing required key in ssh_tunnel config: ssh_host')
-            if 'ssh_username' not in self.ssh_config:
-                raise Exception('Missing required key in ssh_tunnel config: ssh_username')
-            if ('ssh_password' not in self.ssh_config and
-                'ssh_private_key' not in self.ssh_config and
-                not self.ssh_config.get('use_ssh_agent', False)):
-                self.ssh_config['ssh_password'] = getpass.getpass('Enter SSH password for {0}@{1}: '.format(
-                    self.ssh_config['ssh_username'], self.ssh_config['ssh_host']))
 
     def connection_host(self):
         self._ensure_tunnel()
@@ -56,7 +59,7 @@ class DbConnect:
             print('SSH tunnel closed')
 
     def _ensure_tunnel(self):
-        if not self.ssh_config or self.ssh_tunnel is not None:
+        if self.ssh_config is None or self.ssh_tunnel is not None:
             return
 
         remote_host = self.ssh_config.get('remote_host', self.host)
@@ -75,12 +78,13 @@ class DbConnect:
         elif 'ssh_password' in self.ssh_config:
             tunnel_kwargs['ssh_password'] = self.ssh_config['ssh_password']
             tunnel_kwargs['allow_agent'] = False
-            tunnel_kwargs['look_for_keys'] = False
+            tunnel_kwargs['host_pkey_directories'] = []
         elif 'ssh_private_key' in self.ssh_config:
             tunnel_kwargs['ssh_pkey'] = self.ssh_config['ssh_private_key']
             if 'ssh_private_key_password' in self.ssh_config:
                 tunnel_kwargs['ssh_private_key_password'] = self.ssh_config['ssh_private_key_password']
             tunnel_kwargs['allow_agent'] = False
+            tunnel_kwargs['host_pkey_directories'] = []
 
         try:
             self.ssh_tunnel = _start_ssh_tunnel(**tunnel_kwargs)
@@ -103,8 +107,29 @@ class DbConnect:
             raise ValueError('unknown db_type ' + self.__db_type)
 
 
+def _known_hosts_path():
+    return os.path.expanduser('~/.ssh/known_hosts')
+
+
+def _gateway_host_key(ssh_host, ssh_port):
+    import paramiko
+
+    path = _known_hosts_path()
+    host_keys = paramiko.HostKeys()
+    if os.path.exists(path):
+        host_keys.load(path)
+    lookup = ssh_host if int(ssh_port) == 22 else '[{0}]:{1}'.format(ssh_host, ssh_port)
+    entry = host_keys.lookup(lookup)
+    if not entry:
+        raise Exception('SSH host key for {0} not found in {1} (known_hosts). Connect once with ssh to record it.'.format(lookup, path))
+    return list(entry.values())[0]
+
+
 def _start_ssh_tunnel(**kwargs):
     import sshtunnel
+
+    ssh_host, ssh_port = kwargs['ssh_address_or_host']
+    kwargs['ssh_host_key'] = _gateway_host_key(ssh_host, ssh_port)
 
     use_ssh_agent = kwargs.pop('use_ssh_agent', False)
     if use_ssh_agent:
@@ -113,10 +138,10 @@ def _start_ssh_tunnel(**kwargs):
         keys = paramiko.agent.Agent().get_keys()
         if keys:
             kwargs['ssh_pkey'] = keys[0]
-            print('Using SSH agent key for authentication to {0}'.format(kwargs['ssh_address_or_host'][0]))
+            kwargs['host_pkey_directories'] = []
+            print('Using SSH agent key for authentication to {0}'.format(ssh_host))
         else:
             print('Warning: No keys found in SSH agent. Falling back to other authentication methods.')
-            kwargs['look_for_keys'] = True
 
     tunnel = sshtunnel.SSHTunnelForwarder(**kwargs)
     tunnel.start()
