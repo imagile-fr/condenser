@@ -26,7 +26,74 @@ class DbConnect:
         self.ssl_mode = connection_info['ssl_mode'] if 'ssl_mode' in connection_info else None
         self.__db_type = db_type.lower()
 
+        self.ssh_tunnel = None
+        self.ssh_config = connection_info.get('ssh_tunnel', None)
+        self._connect_host = self.host
+        self._connect_port = self.port
+        if self.ssh_config:
+            if 'ssh_host' not in self.ssh_config:
+                raise Exception('Missing required key in ssh_tunnel config: ssh_host')
+            if 'ssh_username' not in self.ssh_config:
+                raise Exception('Missing required key in ssh_tunnel config: ssh_username')
+            if ('ssh_password' not in self.ssh_config and
+                'ssh_private_key' not in self.ssh_config and
+                not self.ssh_config.get('use_ssh_agent', False)):
+                self.ssh_config['ssh_password'] = getpass.getpass('Enter SSH password for {0}@{1}: '.format(
+                    self.ssh_config['ssh_username'], self.ssh_config['ssh_host']))
+
+    def connection_host(self):
+        self._ensure_tunnel()
+        return self._connect_host
+
+    def connection_port(self):
+        self._ensure_tunnel()
+        return self._connect_port
+
+    def close_tunnel(self):
+        if self.ssh_tunnel is not None:
+            self.ssh_tunnel.close()
+            self.ssh_tunnel = None
+            print('SSH tunnel closed')
+
+    def _ensure_tunnel(self):
+        if not self.ssh_config or self.ssh_tunnel is not None:
+            return
+
+        remote_host = self.ssh_config.get('remote_host', self.host)
+        remote_port = self.ssh_config.get('remote_port', self.port)
+        tunnel_kwargs = {
+            'ssh_address_or_host': (self.ssh_config['ssh_host'], self.ssh_config.get('ssh_port', 22)),
+            'ssh_username': self.ssh_config['ssh_username'],
+            'remote_bind_address': (remote_host, remote_port),
+            'local_bind_address': ('127.0.0.1', self.ssh_config.get('local_port', 0)),
+        }
+
+        using_ssh_agent = self.ssh_config.get('use_ssh_agent', False)
+        if using_ssh_agent:
+            tunnel_kwargs['allow_agent'] = True
+            tunnel_kwargs['use_ssh_agent'] = True
+        elif 'ssh_password' in self.ssh_config:
+            tunnel_kwargs['ssh_password'] = self.ssh_config['ssh_password']
+            tunnel_kwargs['allow_agent'] = False
+            tunnel_kwargs['look_for_keys'] = False
+        elif 'ssh_private_key' in self.ssh_config:
+            tunnel_kwargs['ssh_pkey'] = self.ssh_config['ssh_private_key']
+            if 'ssh_private_key_password' in self.ssh_config:
+                tunnel_kwargs['ssh_private_key_password'] = self.ssh_config['ssh_private_key_password']
+            tunnel_kwargs['allow_agent'] = False
+
+        try:
+            self.ssh_tunnel = _start_ssh_tunnel(**tunnel_kwargs)
+            self._connect_host = '127.0.0.1'
+            self._connect_port = self.ssh_tunnel.local_bind_port
+            print('SSH tunnel established: {0}:{1} -> {2}:{3}'.format(
+                self._connect_host, self._connect_port, remote_host, remote_port))
+        except Exception as e:
+            print('Error establishing SSH tunnel: {0}'.format(e))
+            raise
+
     def get_db_connection(self, read_repeatable=False):
+        self._ensure_tunnel()
 
         if self.__db_type == 'postgres':
             return PsqlConnection(self, read_repeatable)
@@ -34,6 +101,26 @@ class DbConnect:
             return MySqlConnection(self, read_repeatable)
         else:
             raise ValueError('unknown db_type ' + self.__db_type)
+
+
+def _start_ssh_tunnel(**kwargs):
+    import sshtunnel
+
+    use_ssh_agent = kwargs.pop('use_ssh_agent', False)
+    if use_ssh_agent:
+        import paramiko
+        kwargs['allow_agent'] = True
+        keys = paramiko.agent.Agent().get_keys()
+        if keys:
+            kwargs['ssh_pkey'] = keys[0]
+            print('Using SSH agent key for authentication to {0}'.format(kwargs['ssh_address_or_host'][0]))
+        else:
+            print('Warning: No keys found in SSH agent. Falling back to other authentication methods.')
+            kwargs['look_for_keys'] = True
+
+    tunnel = sshtunnel.SSHTunnelForwarder(**kwargs)
+    tunnel.start()
+    return tunnel
 
 class DbConnection:
     def __init__(self, connection):
@@ -74,7 +161,7 @@ class LoggingCursor:
 # method across MySQL and Postgres. This one is for Postgres
 class PsqlConnection(DbConnection):
     def __init__(self,  connect, read_repeatable):
-        connection_string = 'dbname=\'{0}\' user=\'{1}\' password=\'{2}\' host={3} port={4}'.format(connect.db_name, connect.user, connect.password, connect.host, connect.port)
+        connection_string = 'dbname=\'{0}\' user=\'{1}\' password=\'{2}\' host={3} port={4}'.format(connect.db_name, connect.user, connect.password, connect.connection_host(), connect.connection_port())
 
         if connect.ssl_mode :
             connection_string = connection_string + ' sslmode={0}'.format(connect.ssl_mode)
@@ -91,7 +178,7 @@ class PsqlConnection(DbConnection):
 # method across MySQL and Postgres. This one is for MySQL
 class MySqlConnection(DbConnection):
     def __init__(self,  connect, read_repeatable):
-        DbConnection.__init__(self, mysql.connector.connect(host=connect.host, port=connect.port, user=connect.user, password=connect.password, database=connect.db_name))
+        DbConnection.__init__(self, mysql.connector.connect(host=connect.connection_host(), port=connect.connection_port(), user=connect.user, password=connect.password, database=connect.db_name))
 
         self.db_name = connect.db_name
 
