@@ -66,8 +66,8 @@ def get_mysql_bin_path():
     return mysql_bin_path
 
 def connection_args(connect):
-    host_arg = '--host={}'.format(connect.host)
-    port_arg = '--port={}'.format(connect.port)
+    host_arg = '--host={}'.format(connect.connection_host())
+    port_arg = '--port={}'.format(connect.connection_port())
     user_arg = '--user={}'.format(connect.user)
     password_arg = '--password={}'.format(connect.password)
     return [host_arg, port_arg, user_arg, password_arg]
