@@ -16,11 +16,12 @@ Our open-source tool can subset databases up to 10GB, but it will struggle with 
 
 Five steps to install, assuming Python 3.5+:
 
-1. Download the required Python modules. You can use [`pip`](https://pypi.org/project/pip/) for easy installation. The required modules are `toposort`, `psycopg2-binary`, and `mysql-connector-python`.
+1. Download the required Python modules. You can use [`pip`](https://pypi.org/project/pip/) for easy installation. The required modules are `toposort`, `psycopg2-binary`, and `mysql-connector-python`. Install `sshtunnel` as well when using SSH tunneling.
 ```
 $ pip install toposort
 $ pip install psycopg2-binary
 $ pip install mysql-connector-python
+$ pip install sshtunnel
 ```
 2. Install Postgres and/or MySQL database tools. For Postgres we need `pg_dump` and `psql` tools; they need to be on your `$PATH` or point to them with `$POSTGRES_PATH`. For MySQL we need `mysqldump` and `mysql`, they can be on your `$PATH` or point to them with `$MYSQL_PATH`.
 3. Download this repo. You can clone the repo or Download it as a zip. Scroll up, it's the green button that says "Clone or download".
@@ -57,6 +58,20 @@ Below we describe the use of all configuration parameters, but the best place to
 
 `destination_db_connection_info`: Destination database connection details. Same fields as `source_db_connection_info`.
 
+`source_db_connection_info.ssh_tunnel`: (Optional) SSH tunnel configuration for the source database. If the database is not directly accessible, Condenser opens a tunnel through a gateway server. Fields:
+  - `ssh_host`: The SSH server hostname (required)
+  - `ssh_port`: The SSH port (default: 22)
+  - `ssh_username`: The SSH username (required)
+  - `ssh_password`: SSH password (optional if using a private key or SSH agent)
+  - `ssh_private_key`: Path to SSH private key file (optional if using password or SSH agent)
+  - `ssh_private_key_password`: Password for an encrypted private key (optional)
+  - `use_ssh_agent`: Set to true to use the SSH agent for authentication (default: false)
+  - `local_port`: Local port to use for forwarding (default: random free port)
+  - `remote_host`: The database host as seen from the SSH server (optional, defaults to the connection `host`)
+  - `remote_port`: The database port as seen from the SSH server (optional, defaults to the connection `port`)
+
+`destination_db_connection_info.ssh_tunnel`: (Optional) SSH tunnel configuration for the destination database. Same fields as `source_db_connection_info.ssh_tunnel`.
+
 `initial_targets`: JSON array of JSON objects. The inner object must contain a `target` field, which is a target table, and either a `where` field or a `percent` field. The `where` field is used to specify a WHERE clause for the subsetting. The `percent` field indicates we want a specific percentage of the target table; it is equivalent to `"where": "random() < <percent>/100.0"`.
 
 `passthrough_tables`: Tables that will be copied to destination database in whole. The value is a JSON array of strings, of the form `"<schema>.<table>"` for Postgres and `"<database>.<table>"` for MySQL.
@@ -92,6 +107,58 @@ Two commandline arguments are supported:
 `-v`: Verbose output. Useful for performance debugging. Lists almost every query made, and it's speed.
 
 `--no-constraints`: For Postgres this will not add constraints found in the source database to the destination database. This option has no effect for MySQL.
+
+# SSH Tunneling
+
+If a database is not directly accessible (for example it sits behind a firewall or in a private network), configure an `ssh_tunnel` on that connection. Condenser opens the tunnel and sends Python connections, `pg_dump`, `psql`, `mysqldump`, and `mysql` through it.
+
+Example configuration with SSH tunnel:
+```json
+"source_db_connection_info": {
+    "user_name": "db_user",
+    "host": "internal-db-host",
+    "db_name": "source_db",
+    "port": 5432,
+    "ssh_tunnel": {
+        "ssh_host": "gateway.example.com",
+        "ssh_port": 22,
+        "ssh_username": "ssh_user",
+        "ssh_password": "ssh_password",
+        "remote_host": "actual-db-host",
+        "remote_port": 5432
+    }
+}
+```
+
+`remote_host` is the database host as seen from the SSH server. If omitted, Condenser uses the connection `host`, which is often wrong when the database is `localhost` from the gateway's point of view.
+
+Password authentication:
+```json
+"ssh_tunnel": {
+    "ssh_host": "gateway.example.com",
+    "ssh_username": "ssh_user",
+    "ssh_password": "ssh_password"
+}
+```
+
+Private key authentication:
+```json
+"ssh_tunnel": {
+    "ssh_host": "gateway.example.com",
+    "ssh_username": "ssh_user",
+    "ssh_private_key": "/path/to/private_key",
+    "ssh_private_key_password": "optional_key_password"
+}
+```
+
+SSH agent authentication:
+```json
+"ssh_tunnel": {
+    "ssh_host": "gateway.example.com",
+    "ssh_username": "ssh_user",
+    "use_ssh_agent": true
+}
+```
 
 # Requirements
 
