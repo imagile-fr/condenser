@@ -42,7 +42,7 @@ class PsqlDatabaseCreator:
             if pg_dump_path != '':
                 os.chdir(pg_dump_path)
 
-            connection = '--dbname=postgresql://{0}@{2}:{3}/{4}?{1}'.format(self.source_dbc.user, urllib.parse.urlencode({'password': self.source_dbc.password}), self.source_dbc.host, self.source_dbc.port, self.source_dbc.db_name)
+            connection = '--dbname=postgresql://{0}@{2}:{3}/{4}?{1}'.format(self.source_dbc.user, urllib.parse.urlencode({'password': self.source_dbc.password}), self.source_dbc.connection_host(), self.source_dbc.connection_port(), self.source_dbc.db_name)
 
             result = subprocess.run(['pg_dump', connection, '--schema-only', '--no-owner', '--no-privileges', '--section=pre-data']
                     , stdout = subprocess.PIPE, stderr = subprocess.PIPE)
@@ -76,7 +76,7 @@ class PsqlDatabaseCreator:
             pg_dump_path = get_pg_bin_path()
             if pg_dump_path != '':
                 os.chdir(pg_dump_path)
-            connection = '--dbname=postgresql://{0}@{2}:{3}/{4}?{1}'.format(self.source_dbc.user, urllib.parse.urlencode({'password': self.source_dbc.password}), self.source_dbc.host, self.source_dbc.port, self.source_dbc.db_name)
+            connection = '--dbname=postgresql://{0}@{2}:{3}/{4}?{1}'.format(self.source_dbc.user, urllib.parse.urlencode({'password': self.source_dbc.password}), self.source_dbc.connection_host(), self.source_dbc.connection_port(), self.source_dbc.db_name)
             result = subprocess.run(['pg_dump', connection, '--schema-only', '--no-owner', '--no-privileges', '--section=post-data']
                     , stderr = subprocess.PIPE, stdout = subprocess.PIPE)
             if result.returncode != 0 or contains_errors(result.stderr):
@@ -117,8 +117,8 @@ class PsqlDatabaseCreator:
 
         connection_info = self.destination_dbc
         connection_string = '--dbname=postgresql://{0}@{2}:{3}/{4}?{1}'.format(
-                    connection_info.user, urllib.parse.urlencode({'password': connection_info.password}), connection_info.host,
-                    connection_info.port, connection_info.db_name)
+                    connection_info.user, urllib.parse.urlencode({'password': connection_info.password}), connection_info.connection_host(),
+                    connection_info.connection_port(), connection_info.db_name)
 
 
         result = subprocess.run(['psql', connection_string, '-c {0}'.format(query)], stderr = subprocess.PIPE, stdout = subprocess.DEVNULL)
@@ -137,8 +137,8 @@ class PsqlDatabaseCreator:
 
         connect = self.destination_dbc
         connection_string = '--dbname=postgresql://{0}@{2}:{3}/{4}?{1}'.format(
-            connect.user, urllib.parse.urlencode({'password': connect.password}), connect.host,
-            connect.port, connect.db_name)
+            connect.user, urllib.parse.urlencode({'password': connect.password}), connect.connection_host(),
+            connect.connection_port(), connect.db_name)
 
         input = queries.encode('utf-8')
         result = subprocess.run(['psql', connection_string], stderr = subprocess.PIPE, input = input, stdout= subprocess.DEVNULL)
